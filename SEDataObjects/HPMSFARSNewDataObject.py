@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import difflib
 import pathlib
-from typing import Any
+from typing import Any, Sequence
 
 import folium
 import geopandas as gpd
 import numpy as np
 import pandas as pd
 from shapely.geometry import MultiPolygon, Polygon
+
 
 from SEDataObjects import SpatialDataObject
 from SEDataObjects.utils import basic_circle_marker
@@ -25,6 +27,57 @@ class HPMSFARSNewDataObject(SpatialDataObject):
 
     _gdf = gpd.GeoDataFrame
     name = "hpms_normalized_fars_crashes"
+    _AADT_CANDIDATES = ("AADT", "AADT_TOTAL", "TOTAL_AADT")
+
+    @staticmethod
+    def _resolve_column(
+        columns,
+        requested: str | None,
+        candidates: Sequence[str],
+        label: str,
+    ) -> str:
+        """
+        Return the actual column name matching ``requested`` case-insensitively.
+
+        Geodatabase and shapefile releases disagree on casing (``AADT`` vs
+        ``aadt``), but their schemas also contain lookalikes such as
+        ``AADT_SINGLE_UNIT``, so the comparison is an exact casefolded match
+        rather than a substring search.
+        """
+        by_folded: dict[str, list] = {}
+        for column in columns:
+            by_folded.setdefault(str(column).strip().casefold(), []).append(column)
+
+        if requested is not None:
+            matches = by_folded.get(str(requested).strip().casefold(), [])
+            if len(matches) == 1:
+                return str(matches[0])
+            if len(matches) > 1:
+                raise KeyError(
+                    f"{label} {requested!r} is ambiguous: the layer has "
+                    f"{matches}. Pass one of those exact names."
+                )
+            close = difflib.get_close_matches(
+                str(requested).strip().casefold(),
+                list(by_folded),
+                n=5,
+                cutoff=0.6,
+            )
+            raise KeyError(
+                f"{label} {requested!r} was not found (case-insensitive). "
+                f"Available columns: {list(columns)}"
+                + (f". Did you mean {close}?" if close else "")
+            )
+
+        for candidate in candidates:
+            matches = by_folded.get(candidate.strip().casefold(), [])
+            if len(matches) == 1:
+                return str(matches[0])
+
+        raise KeyError(
+            f"Could not detect a {label} among {list(candidates)}. "
+            f"Available columns: {list(columns)}"
+        )
 
     def __init__(
         self,
@@ -83,10 +136,26 @@ class HPMSFARSNewDataObject(SpatialDataObject):
         if hpms.crs is None:
             raise ValueError("The HPMS layer does not define a CRS.")
 
-        if self.aadt_column not in hpms.columns:
-            raise KeyError(
-                f"HPMS AADT column {self.aadt_column!r} was not found. "
-                f"Available columns: {hpms.columns.tolist()}"
+        # Resolve the requested names against the layer's actual casing, then
+        # persist the resolved string so later code and re-runs use it directly.
+        self.aadt_column = self._resolve_column(
+            hpms.columns,
+            self.aadt_column,
+            self._AADT_CANDIDATES,
+            "HPMS AADT column",
+        )
+        print(f"INFO: HPMS AADT column resolved to {self.aadt_column!r}")
+
+        if self.segment_id_column is not None:
+            self.segment_id_column = self._resolve_column(
+                hpms.columns,
+                self.segment_id_column,
+                ("ROUTE_ID", "SEGMENT_ID", "OBJECTID"),
+                "HPMS segment ID column",
+            )
+            print(
+                f"INFO: HPMS segment ID column resolved to "
+                f"{self.segment_id_column!r}"
             )
 
         hpms = hpms.loc[
@@ -125,11 +194,6 @@ class HPMSFARSNewDataObject(SpatialDataObject):
 
         if self.segment_id_column is None:
             hpms["hpms_segment_id"] = np.arange(len(hpms))
-        elif self.segment_id_column not in hpms.columns:
-            raise KeyError(
-                f"HPMS segment ID column {self.segment_id_column!r} was "
-                f"not found. Available columns: {hpms.columns.tolist()}"
-            )
         else:
             hpms["hpms_segment_id"] = hpms[self.segment_id_column].astype(str)
         

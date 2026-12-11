@@ -12,7 +12,16 @@ from osmnx import _errors as OsmnxExceptions
 from SEDataObjects.constants import GEODESIC_CRS
 from SEDataObjects.utils import basic_circle_marker, call_pygris_with_error_handling, raise_tiger_http_error, safe_is_na
 from .SpatialDataObject import SpatialDataObject
+import csv
+import io
+import re
+import time
+import requests
 
+CENSUS_BATCH_URL = "https://geocoding.geo.census.gov/geocoder/locations/addressbatch"
+CENSUS_BATCH_LIMIT = 10_000
+NOMINATIM_RETRY_STATUSES = {429, 500, 502, 503, 504}
+NOMINATIM_MAX_ATTEMPTS = 4
 PARKING_SEARCH_DISTANCE_METERS_ADDRESS = 80
 PARKING_SEARCH_DISTANCE_METERS_LAT_LON = 40
 LOCAL_CRS_DO_NOT_INCLUDE = 32611
@@ -28,6 +37,11 @@ PARKING_FILTER = {
 }
 NTD_FIELDS = ["NTD ID", "Agency Name", "Facility Type", "Facility Name", "Notes"]
 
+def _http_status_from_error(exc: Exception) -> int | None:
+    """Extract the status code from an osmnx ResponseStatusCodeError message."""
+    match = re.search(r"responded:?\s*(\d{3})", str(exc))
+    return int(match.group(1)) if match else None
+    
 class FTAFacilityInventoryDataObject(SpatialDataObject):
     _gdf = gpd.GeoDataFrame
     name = "ntd_transit_agency_parking"
@@ -41,6 +55,87 @@ class FTAFacilityInventoryDataObject(SpatialDataObject):
         self.fta_path = pathlib.Path(fta_path)
         self.osm_cache_folder = pathlib.Path(osm_cache_folder)
         self.sheet_name = fta_sheet_name
+    def _census_batch_geocode(self, addresses: pd.DataFrame) -> pd.DataFrame:
+        """
+        Geocode US addresses with the Census batch API.
+
+        One request handles up to 10,000 addresses, so the whole facility
+        inventory costs a single call instead of one Nominatim request per
+        address. Addresses that do not match are absent from the result.
+        """
+        matches: dict[str, tuple[float, float]] = {}
+
+        for start in range(0, len(addresses), CENSUS_BATCH_LIMIT):
+            chunk = addresses.iloc[start:start + CENSUS_BATCH_LIMIT]
+            matches.update(self._census_batch_chunk(chunk))
+
+        return pd.DataFrame.from_dict(
+            matches, orient="index", columns=["Latitude", "Longitude"]
+        )
+
+    @staticmethod
+    def _census_batch_chunk(chunk: pd.DataFrame) -> dict[str, tuple[float, float]]:
+        payload = pd.DataFrame({
+            "id": chunk.index.astype(str),
+            "street": chunk["Street Address"].astype(str).str.strip(),
+            "city": chunk["City"].astype(str).str.strip(),
+            "state": chunk["State"].astype(str).str.strip(),
+            "zip": (
+                chunk["ZIP Code"].astype(str)
+                .str.extract(r"(\d{5})", expand=False)
+                .fillna("")
+            ),
+        })
+
+        response = requests.post(
+            CENSUS_BATCH_URL,
+            files={
+                "addressFile": (
+                    "addresses.csv",
+                    payload.to_csv(index=False, header=False).encode("utf-8"),
+                    "text/csv",
+                )
+            },
+            data={"benchmark": "Public_AR_Current"},
+            timeout=180,
+        )
+        response.raise_for_status()
+
+        parsed: dict[str, tuple[float, float]] = {}
+        for row in csv.reader(io.StringIO(response.text)):
+            if len(row) < 6:
+                continue
+            record_id, _input, match_status, _type, _matched, coords = row[:6]
+            if match_status.strip() != "Match" or "," not in coords:
+                continue
+            lon, lat = coords.split(",", 1)
+            parsed[record_id] = (float(lat), float(lon))
+        return parsed
+
+    @staticmethod
+    def _nominatim_geocode(query_address: str) -> tuple[float, float] | None:
+        """Geocode one address via Nominatim, retrying transient server errors."""
+        for attempt in range(1, NOMINATIM_MAX_ATTEMPTS + 1):
+            try:
+                return ox.geocoder.geocode(query_address)
+            except Exception as exc:
+                status = _http_status_from_error(exc)
+                if status not in NOMINATIM_RETRY_STATUSES:
+                    print(f"WARN: geocoding failed for {query_address!r}: {exc}")
+                    return None
+                if attempt == NOMINATIM_MAX_ATTEMPTS:
+                    print(
+                        f"WARN: Nominatim still returning {status} for "
+                        f"{query_address!r} after {attempt} attempts"
+                    )
+                    return None
+                pause = 5 * 2 ** (attempt - 1)
+                print(
+                    f"INFO: Nominatim returned {status} for {query_address!r}; "
+                    f"retrying in {pause}s"
+                )
+                time.sleep(pause)
+        return None
 
     def load_data(
         self,
@@ -109,28 +204,42 @@ class FTAFacilityInventoryDataObject(SpatialDataObject):
         df_inventory = df_inventory.loc[df_inventory["State"].isin(gdf_relevant_states)]    
         # Split DF into entries containing a latitude and longitude and those that do not
         index_inventory_no_lat_lon = (df_inventory["Latitude"].isna()) | (df_inventory["Longitude"].isna())
-        df_inventory_no_lat_lon = df_inventory.loc[
-            index_inventory_no_lat_lon,
-            ["Street Address", "City", "State", "ZIP Code"]
-        ]
-        # Geocode results with no latitude / longitude
-        geocode_results = pd.Series(
-            zip(
-                df_inventory_no_lat_lon["Street Address"],
-                df_inventory_no_lat_lon["City"],
-                df_inventory_no_lat_lon["State"],
-                df_inventory_no_lat_lon["ZIP Code"].astype(int).astype(str)
-            ),
-            index=df_inventory_no_lat_lon.index
-        ).map(
-            lambda x: safe_geocode(f"{x[0]}, {x[1]}, {x[2]}, US, {x[3]}")
-        ).dropna()
-        # Join geocoded lat/lon with given lat/lon
-        df_geocode_results = pd.DataFrame(
-            geocode_results.to_list(),
-            columns=["Latitude", "Longitude"],
-            index=geocode_results.index
+        # Geocode with the Census batch API first: one request for the whole
+        # inventory, and no per-address rate limit to trip over.
+        census_results = self._census_batch_geocode(df_inventory_no_lat_lon)
+        print(
+            f"INFO: Census batch geocoder matched "
+            f"{len(census_results)}/{len(df_inventory_no_lat_lon)} addresses"
         )
+
+        # Fall back to Nominatim only for the addresses Census could not match
+        unmatched = df_inventory_no_lat_lon.index.difference(census_results.index)
+        nominatim_results = {}
+        for record_id in unmatched:
+            row = df_inventory_no_lat_lon.loc[record_id]
+            zip_code = pd.Series([row["ZIP Code"]]).astype(str).str.extract(
+                r"(\d{5})", expand=False
+            ).iloc[0]
+            query = f"{row['Street Address']}, {row['City']}, {row['State']}, US, {zip_code}"
+            coordinates = self._nominatim_geocode(query)
+            if coordinates is not None:
+                nominatim_results[record_id] = coordinates
+
+        if nominatim_results:
+            print(
+                f"INFO: Nominatim recovered {len(nominatim_results)} of "
+                f"{len(unmatched)} unmatched addresses"
+            )
+            census_results = pd.concat([
+                census_results,
+                pd.DataFrame.from_dict(
+                    nominatim_results,
+                    orient="index",
+                    columns=["Latitude", "Longitude"],
+                ),
+            ])
+
+        df_geocode_results = census_results
         df_geocode_results["from_address"] = True
         df_inventory["from_address"] = False
         df_inventory[["filled_latitude", "filled_longitude", "from_address"]] = df_inventory[["Latitude", "Longitude", "from_address"]].where(

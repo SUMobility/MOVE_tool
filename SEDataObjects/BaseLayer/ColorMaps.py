@@ -3,7 +3,7 @@ import math
 import pandas as pd
 import numpy as np
 import branca.colormap as cm
-from SEDataObjects.BaseLayer.constants import EJSCREEN_NAME, SMART_LOCATION_NATIONAL_WALKABILITY_INDEX_NAME
+from SEDataObjects.BaseLayer.constants import EJSCREEN_NAME, SMART_LOCATION_NATIONAL_WALKABILITY_INDEX_NAME, SMART_LOCATION_PCT_POP_ACCESSIBLE_BY_TRANSIT_NAME
 
 
 class ColorMaps(Enum):
@@ -39,4 +39,13 @@ class ColorMaps(Enum):
             vmax=20
         )
         return df[SMART_LOCATION_NATIONAL_WALKABILITY_INDEX_NAME].map(colormap)
+
+    def SMART_LOCATION_PCT_POP_ACCESSIBLE_BY_TRANSIT_COLORMAP(df: pd.DataFrame) -> pd.Series:
+        colormap = cm.StepColormap(
+            ["purple", "red", "yellow", "green"],
+            [1, 10, 25, 50],
+            vmin=1,
+            vmax=100
+        )
+        return df[SMART_LOCATION_PCT_POP_ACCESSIBLE_BY_TRANSIT_NAME].map(colormap)
 

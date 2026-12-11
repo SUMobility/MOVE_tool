@@ -21,7 +21,7 @@ class BaseLayer(SpatialDataObject):
         self.metrics = metrics
         self.local_crs = local_crs
         # Get the color map function
-        self.color_map_function = color_map.value
+        self.color_map = color_map
         self.smooth = smooth
         self.remove_water = remove_water
     def load_data(
@@ -78,7 +78,7 @@ class BaseLayer(SpatialDataObject):
 
     def get_folium_plot(self):
         gdf_to_render = self.gdf
-        gdf_to_render["color"] = self.color_map_function(
+        gdf_to_render["color"] = self.color_map(
             gdf_to_render[self.metric_names]
         )
         popup = folium.GeoJsonPopup(

@@ -132,95 +132,147 @@ class GTFSDataObject(SpatialDataObject):
         self,
         load_area: (shapely.MultiPolygon | shapely.Polygon),
         load_area_crs: int
-    ) -> None:
+        ) -> None:
         """Loads the data object for the area defined by load_area with the provided EPSG crs"""
         pd.set_option('future.no_silent_downcasting', True)
         load_area_transformed = transform_shapely_geometry(load_area_crs, GEODESIC_CRS, load_area)
-        # Query Transitland
+
+        feeds_metadata_path = self.gtfs_cache_path / "feeds.csv"
+        stops_geometry_path = self.gtfs_cache_path / "processed_stops.geojson"
+        datetime_today = dt.datetime.now()
+
+        def _sha1_hex(value):
+            if value is None:
+                return None
+            if isinstance(value, str):
+                return value
+            return value.hexdigest()
+
+        # Load the feed metadata cache
+        try:
+            df_feeds_metadata = pd.read_csv(feeds_metadata_path, index_col=0)
+            print(f"INFO: Loaded feeds metadata ({len(df_feeds_metadata)} feeds)")
+        except FileNotFoundError:
+            print("INFO: Did not load feeds metadata, generating a new file")
+            df_feeds_metadata = pd.DataFrame(columns=GTFS_FEEDS_FIELDS_TO_STORE)
+
+        missing_columns = [c for c in GTFS_FEEDS_FIELDS_TO_STORE if c not in df_feeds_metadata.columns]
+        if missing_columns:
+            df_feeds_metadata = df_feeds_metadata.reindex(
+                columns=[*df_feeds_metadata.columns, *missing_columns]
+            )
+
+        df_feeds_metadata["last_fetched"] = pd.to_datetime(
+            df_feeds_metadata["last_fetched"], errors="coerce"
+        )
+
+        # Check whether the processed result for this area is already cached.
+        # This runs BEFORE the Transitland query so a cache hit costs no network calls.
+        oldest_fetch = df_feeds_metadata["last_fetched"].min()
+        get_from_cache = (
+            self.load_from_cache
+            and stops_geometry_path.is_file()
+            and not df_feeds_metadata.empty
+            and pd.notna(oldest_fetch)
+            and (datetime_today - oldest_fetch) < self.gtfs_cache_life
+        )
+        if get_from_cache:
+            try:
+                gdf_stops_raw = gpd.read_file(stops_geometry_path)
+            except Exception as e:
+                print(f"WARN: Cached stops file unreadable, rebuilding: {e}")
+            else:
+                self._network = None
+                self._gdf = self._convert_from_geojson(gdf_stops_raw)
+                self.df_feeds_metadata = df_feeds_metadata
+                self._set_is_loaded()
+                print(f"INFO: Loaded {len(self._gdf)} stops from cache")
+                return
+        feed_records: dict[str, dict] = {}
+
+        def _record(feed_id: str, **fields) -> None:
+            feed_records.setdefault(feed_id, {}).update(fields)
+
+        # Query Transitland only if the cache could not be used
         transitland_feeds = self._recursively_make_transitland_call(
             MAX_RESPONSES_PER_PAGE,
             load_area_transformed.bounds,
             MAX_CALLS
         )
-        df_feeds_metadata = pd.DataFrame
+
         if self.gtfs_override_feeds_path is not None:
             df_override_feeds = pd.read_csv(self.gtfs_override_feeds_path, index_col=0)
         else:
             df_override_feeds = pd.DataFrame(index=[])
-        feeds_metadata_path = self.gtfs_cache_path / "feeds.csv"
-        stops_geometry_path = self.gtfs_cache_path / "processed_stops.geojson"
-        try:
-            df_feeds_metadata = pd.read_csv(
-                feeds_metadata_path,
-                index_col=0
-            )
-        except FileNotFoundError:
-            print("INFO: Did not load feeds metadata, generating a new file")
-            df_feeds_metadata = pd.DataFrame(
-                columns=GTFS_FEEDS_FIELDS_TO_STORE,
-            )
-        df_feeds_metadata["last_fetched"] = pd.to_datetime(df_feeds_metadata["last_fetched"])
-        datetime_today = dt.datetime.now()
-
-        # Check whether the cache is up to date
-        get_from_cache = (
-            self.load_from_cache
-            and df_feeds_metadata.size != 0
-            and self.gtfs_cache_life > (datetime_today - df_feeds_metadata["last_fetched"].min(skipna=True))
-        )
-        if get_from_cache:
-            self._network = None
-            gdf_stops_raw = gpd.read_file(stops_geometry_path)
-            self._gdf = self._convert_from_geojson(gdf_stops_raw)
-            self._set_is_loaded()
-            return
 
         network = TransitNetwork(config=self.network_config, local_crs=self.local_crs)
         for feed_metadata in transitland_feeds:
             feed_id = feed_metadata["onestop_id"]
             print(f"INFO: Processing {feed_id}")
+
             # Get the most recent currently valid feed
             current_feed_version = feed_metadata["feed_state"]["feed_version"]
             if not current_feed_version:
-                df_feeds_metadata.loc[feed_id, "last_fetch_succeeded"] = False
-                continue 
+                _record(feed_id, last_fetch_succeeded=False)
+                continue
+
+            feed_url = current_feed_version["url"]
             response = None
             cached_fetch_status = False
-            # Check whether there is always a valid file downloaded
+            cached_last_downloaded = None
+            cached_raw_feed_path = None
+
+            # Check whether there is a valid cached file for this feed
             if feed_id in df_feeds_metadata.index:
                 cached_feed_metadata = df_feeds_metadata.loc[feed_id]
-                cached_last_downloaded = cached_feed_metadata["last_fetched"]
-                cached_fetch_status = cached_feed_metadata["last_fetch_succeeded"]
-            if self.load_from_cache and cached_fetch_status and (datetime_today - cached_last_downloaded < self.gtfs_cache_life):
+                cached_last_downloaded = pd.to_datetime(
+                    cached_feed_metadata.get("last_fetched"), errors="coerce"
+                )
+                cached_fetch_status = str(
+                    cached_feed_metadata.get("last_fetch_succeeded")
+                ).strip().lower() in {"true", "1", "yes"}
+                cached_raw_feed_path = cached_feed_metadata.get("raw_feed_path")
+
+            cache_hit = (
+                self.load_from_cache
+                and cached_fetch_status
+                and pd.notna(cached_last_downloaded)
+                and (datetime_today - cached_last_downloaded) < self.gtfs_cache_life
+                and cached_raw_feed_path is not None
+                and pathlib.Path(cached_raw_feed_path).is_file()
+            )
+
+            if cache_hit:
+                print(f"INFO: Using cached feed for {feed_id}")
                 response = DownloadResponse(
                     True,
-                    pathlib.Path(cached_feed_metadata["raw_feed_path"]),
-                    cached_feed_metadata.get("sha1_hash", None),
-                    )
+                    pathlib.Path(cached_raw_feed_path),
+                    _sha1_hex(cached_feed_metadata.get("sha1_hash", None)),
+                )
             else:
-            # Download the feed and update the feed metadata
-                feed_url = current_feed_version["url"]
+                # Download the feed and update the feed metadata
                 response = await self._download_feed(feed_id, feed_url, df_override_feeds)
                 if not response.response_success:
                     print(f"WARN: Download for {feed_id} failed")
+                    _record(feed_id, last_fetch_succeeded=False)
                     continue
+
             # Validate the hash, but do not fail (hashes will not match if transitland hasn't cached the feed recently)
             feed_output_path = response.output_path
+            response_sha1 = _sha1_hex(response.sha1_hash)
             if (
-                response.sha1_hash is not None 
-                and response.sha1_hash.hexdigest() != current_feed_version["sha1"]
+                response_sha1 is not None
+                and response_sha1 != current_feed_version["sha1"]
             ):
                 print(
-                    f"WARN: For {feed_metadata['onestop_id']}, the hash {response.sha1_hash.hexdigest()} does not match the provided hash from Transitland {current_feed_version['sha1']}"
+                    f"WARN: For {feed_metadata['onestop_id']}, the hash {response_sha1} does not match the provided hash from Transitland {current_feed_version['sha1']}"
                 )
-            
+
             feed_last_fetched = datetime_today
-            #feed_end_of_life_dt = dt.datetime.fromisoformat(df_current_feed_version["latest_calendar_date"])
             feed_attribution_url = get_str_or_na(feed_metadata["license"]["url"])
             feed_attribution_text = get_str_or_na(feed_metadata["license"]["attribution_text"])
             feed_attribution_instructions = get_str_or_na(feed_metadata["license"]["attribution_instructions"])
             feed_must_attribute = yes_no_to_bool(feed_metadata["license"]["use_without_attribution"])
-            
 
             # Load the feed object
             print(f"Loading {feed_id}")
@@ -228,51 +280,79 @@ class GTFSDataObject(SpatialDataObject):
             try:
                 feed_object = FeedWrapper(feed_output_path, feed_id, load_area, load_area_crs, MIN_TRIPS)
                 if not feed_object.get_feed_loaded_correctly():
+                    _record(feed_id, last_fetch_succeeded=False)
                     continue
             except Exception as e:
                 print(f"Skipping feed {feed_id} because it encountered an error: {e}")
+                _record(feed_id, last_fetch_succeeded=False)
                 continue
-            
+
             feed_name = feed_object.get_agency_name()
             print(f"FEED NAME: {feed_name}")
             feed_agency_url = feed_object.get_agency_url()
-            #df_feeds_metadata.loc[feed_id] = {
-                #"name": feed_name,
-                #agency_url": feed_agency_url,
-                #"url": feed_url,
-                #"raw_feed_path": feed_output_path,
-                #"last_fetched": feed_last_fetched,
-                ##"last_valid_date": feed_end_of_life_dt,
-                #"attribution_url": feed_attribution_url,
-                #"attribution_text": feed_attribution_text,
-                #"attribution_instructions": feed_attribution_instructions,
-                #"attribution_must_attribute": feed_must_attribute,
-                #"last_fetch_succeeded": True,
-                #"sha1_hash": response.sha1_hash
-            #}
-            pass
+
+            # Persist the feed metadata so the next run can reuse this feed
+            record = {
+                "name": feed_name,
+                "agency_url": feed_agency_url,
+                "url": feed_url,
+                "raw_feed_path": str(feed_output_path),
+                "attribution_url": feed_attribution_url,
+                "attribution_text": feed_attribution_text,
+                "attribution_instructions": feed_attribution_instructions,
+                "attribution_must_attribute": feed_must_attribute,
+                "last_fetch_succeeded": True,
+                "sha1_hash": response_sha1,
+            }
+            if not cache_hit:
+                record["last_fetched"] = datetime_today
+            _record(feed_id, **record)
+
+
+
             # Add the feed to the network
             network.add_feed(feed_object)
+
         if self.clustering_enabled:
             gdf_stop_locations = network.gdf_stops_clustered
         else:
             gdf_stop_locations = network.gdf_stops
+
+        if gdf_stop_locations.empty:
+            raise RuntimeError(
+                "No GTFS stops were produced for this area, so nothing was cached. "
+                "Check the per-feed warnings above."
+            )
+
         self._network = network
-        #df_route_summary = network.get_summary_routes_df()
         gdf_stop_locations["min_overlap_headway"] = network.weighted_headways_by_stop_overlap.groupby(level=0).min()
         gdf_stop_locations["total_frequency"] = network.weighted_frequencies_by_stop_overlap.groupby(level=0).sum()
         gdf_stop_locations["transfer"] = network.transfer_status
         gdf_stop_locations["mode"] = network.mode_by_stop
         gdf_stop_locations["mode_classification"] = network.mode_classification_by_stop
-        
+
+        if feed_records:
+            df_updates = pd.DataFrame.from_dict(feed_records, orient="index")
+            df_feeds_metadata = pd.concat([
+                df_feeds_metadata[~df_feeds_metadata.index.isin(df_updates.index)],
+                df_updates,
+            ])
+        df_feeds_metadata["last_fetched"] = pd.to_datetime(
+            df_feeds_metadata["last_fetched"], errors="coerce"
+        ).astype("datetime64[ns]")
+
         self.df_feeds_metadata = df_feeds_metadata
-        # Save the stops, excluding any that do not have service associated with them
-        #TODO: there should be a funciton to perform this filter in TransitNetwork
-        self._gdf = gdf_stop_locations#.dropna(subset=["mode"])
+        self._gdf = gdf_stop_locations
         gdf_stop_locations_saveable = self.gdf
-        # Save stops and feed metadata to file
-        df_feeds_metadata.to_csv(feeds_metadata_path)
-        gdf_stop_locations_saveable.to_file(stops_geometry_path)
+
+        # Save stops and feed metadata, writing to a temp path and renaming so a
+        # crash never leaves a truncated cache file behind
+        tmp_feeds = feeds_metadata_path.with_name(feeds_metadata_path.name + ".part")
+        tmp_stops = stops_geometry_path.with_name(stops_geometry_path.stem + ".part.geojson")
+        df_feeds_metadata.to_csv(tmp_feeds)
+        gdf_stop_locations_saveable.to_file(tmp_stops, driver="GeoJSON")
+        tmp_feeds.replace(feeds_metadata_path)
+        tmp_stops.replace(stops_geometry_path)
         self._set_is_loaded()
 
     def get_scores(self) -> pd.Series:

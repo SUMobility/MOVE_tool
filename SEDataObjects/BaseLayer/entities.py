@@ -1,14 +1,46 @@
 from abc import ABC, abstractmethod
 from typing import Iterable
-
+import os
 import pandas as pd
 import geopandas as gpd
 from pygris.data import get_census
-
 from SEDataObjects.BaseLayer import SmartLocationWrapper
-
 from .utils import split_county_fips
 from .constants import GEOID_COLUMN
+import re
+from pathlib import Path
+
+
+_CENSUS_KEY_PATTERN = re.compile(r"\A[0-9a-fA-F]{40}\Z")
+
+
+def _read_text_file(path: Path) -> str:
+    # PowerShell `echo >` writes UTF-16 LE with a BOM; try common encodings
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "utf-16", "utf-8"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+def get_census_api_key() -> str:
+    value = (os.environ.get("CENSUS_API_KEY") or "").strip()
+
+    if value and not _CENSUS_KEY_PATTERN.match(value):
+        candidate = Path(value).expanduser()
+        if candidate.is_file():
+            value = _read_text_file(candidate).strip()
+
+    value = value.strip().strip("'\"").strip()
+
+    if not _CENSUS_KEY_PATTERN.match(value):
+        raise RuntimeError(
+            "CENSUS_API_KEY must be a 40-character hex key or a path to a file "
+            f"containing one; got {len(value)} characters: {value!r}"
+        )
+    return value
 
 
 class BaseLayerMetric(ABC):
@@ -51,16 +83,21 @@ class BaseLayerCensus(BaseLayerMetric, ABC):
     def load_data(self, county_id: Iterable[str]):
         state_id, county_id = split_county_fips(county_id)
         state = state_id[0]
+        api_key = get_census_api_key()
+
         data = get_census(
             dataset="2024/acs/acs5",
             variables=list(self.variable_dict.values()),
             params={
-                "for": f"block group: *",
-                "in": f"state: {state} county: {','.join(county_id)}"
+                "for": "block group: *",
+                "in": f"state: {state} county: {','.join(county_id)}",
+                "key": api_key,
             },
-            return_geoid = True,
-            guess_dtypes = True,
+            return_geoid=True,
+            guess_dtypes=True,
         ).set_index(self.census_id_column)
+
+
         self.df = data
         self._set_is_loaded()
     

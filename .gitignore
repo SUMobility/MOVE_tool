@@ -1,6 +1,7 @@
 env
 __pycache__
 rawData/secrets/*
+rawData/*
 !rawData/.gitkeep
 cache/gtfs_cache/*
 cache/osmnx_cache/*
@@ -8,7 +9,11 @@ cache/tiger_cache/*
 !cache/gtfs_cache/.gitkeep
 !cache/osmnx_cache/.gitkeep
 !cache/tiger_cache/.gitkeep
-gtfs/
 .DS_store
-.idea/
+.idea/*
 *.iml
+output/*
+# ignore generated html files anywhere they might be
+    *.html
+# ignore jupyter checkpoints
+*-checkpoint.py
