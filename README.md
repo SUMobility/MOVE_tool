@@ -18,7 +18,9 @@ You'll also need some API credentials:
 - TransitLand GTFS Feeds API
   - Obtain a free Interline API key from [their website](https://www.interline.io/transitland/plans-pricing/). You will need to register an account, but the free plan is more than sufficient for this application. Save the key in a file in `./rawData/secrets`.
 - Census API
-  - Obtain a free Census API Key from [their website](https://api.census.gov/data/key_signup.html). Save this key in a file in `./rawData/secrets`. 
+  - Obtain a free Census API Key from [their website](https://api.census.gov/data/key_signup.html). Save this key in a file in `./rawData/secrets`.
+- Carto API
+  - Obtain a free Carto API key from [their website](https://carto.com/basemaps/apikey/). Save this key in a file in `./rawData/secrets`.
 - Load Area
   - Obtain a spatial data file containing a single Polygon or Multipolygon corresponding to the area you wish to load, and place it in the `./rawData` folder. The file must have EPSG:4326 as the CRS.
 
