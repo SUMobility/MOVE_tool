@@ -812,9 +812,20 @@ class TransitNetwork:
         geometry_name = gdf.geometry.name
         geometry_crs = gdf.crs
         grouped_grometry = gdf.groupby(group_column)[geometry_name].agg(
-            lambda geoms: shapely.unary_union(geoms).centroid
+            lambda geoms: shapely.union_all(geoms).centroid
         )
-        grouped_grometry.crs = geometry_crs
+        # Build the GeoSeries with its CRS instead of assigning one afterwards:
+        # geopandas emits a FutureWarning when .crs is assigned on a Series that
+        # already has one, and the setter is slated for removal. Producing the
+        # CRS here also keeps this correct across versions where groupby().agg()
+        # drops the CRS rather than carrying it through.
+        grouped_grometry = gpd.GeoSeries(
+            grouped_grometry.to_numpy(),
+            index=grouped_grometry.index,
+            crs=geometry_crs,
+            name=grouped_grometry.name,
+        )
+
         if not ignore_index:
             assert not gdf.index.duplicated().any()
             gdf_merged = gpd.GeoDataFrame(

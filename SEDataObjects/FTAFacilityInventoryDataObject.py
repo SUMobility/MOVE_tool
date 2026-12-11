@@ -306,8 +306,15 @@ class FTAFacilityInventoryDataObject(SpatialDataObject):
         )
         # Filter the GDF for only the closest points (or the only point if there is only one response)
         gdf_all_spaces_with_geometry["distance_to_point"] = gdf_all_spaces_with_geometry.geometry.distance(all_points_projected)
-        gdf_inventory_projected = gdf_all_spaces_with_geometry.sort_values(["original_index", "distance_to_point"], ascending=True).groupby("original_index").first()
-        gdf_inventory_projected.crs = LOCAL_CRS_DO_NOT_INCLUDE
+        gdf_inventory_projected = gdf_all_spaces_with_geometry.sort_values(
+            ["original_index", "distance_to_point"], ascending=True
+        ).groupby("original_index").first()
+        # groupby().first() keeps the CRS, so this is only a fallback for the
+        # case where a future geopandas release drops it
+        if gdf_inventory_projected.crs is None:
+            gdf_inventory_projected = gdf_inventory_projected.set_crs(
+                LOCAL_CRS_DO_NOT_INCLUDE
+            )
         gdf_inventory_geodesic = gdf_inventory_projected.to_crs(GEODESIC_CRS)
         # Add points to geometry where OSM polygons cannot be found
         df_spaces_no_geometry = df_inventory_exploded.loc[df_inventory_exploded["parking_geometry"].isna()]

@@ -130,7 +130,7 @@ class BaseLayerSmartLocation(BaseLayerMetric, ABC):
         out = self.smartlocation_wrapper.gdf.loc[ids, self.metric_field_id]
         if type(self.metric_field_id) is not str:
             out = out.sum(axis=1)
-        return out.rename(self.metric_alias, copy=True)
+        return out.rename(self.metric_alias)
 
     
     def should_send_block_group_gdf(self) -> bool:

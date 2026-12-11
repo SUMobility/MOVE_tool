@@ -178,8 +178,22 @@ class SmartLocationWrapper:
                 return pd.read_csv(path, sep=sep, dtype=str)
             if suffix in {".xlsx", ".xls"}:
                 return pd.read_excel(path, dtype=str)
+            if suffix == ".gdb":
+                # EPA geodatabases ship extra cartographic layers (ZoomInMessage),
+                # so name the data layer rather than accepting whichever is first.
+                from pyogrio import list_layers
+
+                layers = [str(row[0]) for row in list_layers(path)]
+                if "CBG_Trans45" in layers:
+                    layer = "CBG_Trans45"
+                else:
+                    data_layers = [l for l in layers if "zoomin" not in l.lower()]
+                    layer = data_layers[0] if data_layers else layers[0]
+                return gpd.read_file(path, layer=layer)
             return gpd.read_file(path)
         except Exception:
+            if suffix == ".gdb" or path.is_dir():
+                raise
             return pd.read_csv(path, dtype=str)
 
     @staticmethod

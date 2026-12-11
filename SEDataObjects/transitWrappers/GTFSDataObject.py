@@ -134,7 +134,7 @@ class GTFSDataObject(SpatialDataObject):
         load_area_crs: int
         ) -> None:
         """Loads the data object for the area defined by load_area with the provided EPSG crs"""
-        pd.set_option('future.no_silent_downcasting', True)
+        # removed: future.no_silent_downcasting has no effect in pandas 3)
         load_area_transformed = transform_shapely_geometry(load_area_crs, GEODESIC_CRS, load_area)
 
         feeds_metadata_path = self.gtfs_cache_path / "feeds.csv"
@@ -278,14 +278,26 @@ class GTFSDataObject(SpatialDataObject):
             print(f"Loading {feed_id}")
             print(f"DEBUG: Attempting to open file path: {feed_output_path}")
             try:
-                feed_object = FeedWrapper(feed_output_path, feed_id, load_area, load_area_crs, MIN_TRIPS)
+                # A malformed time in one feed should not be able to abort the
+                # feed: prepare_time may emit a RuntimeWarning, and any global
+                # filter that escalates warnings would otherwise raise here.
+                with warnings.catch_warnings():
+                    warnings.filterwarnings(
+                        "ignore",
+                        message="invalid value encountered",
+                        category=RuntimeWarning,
+                    )
+                    feed_object = FeedWrapper(
+                        feed_output_path, feed_id, load_area, load_area_crs, MIN_TRIPS
+                    )
                 if not feed_object.get_feed_loaded_correctly():
-                    _record(feed_id, last_fetch_succeeded=False)
+                    skipped_feeds.append((feed_id, "feed did not load correctly"))
                     continue
             except Exception as e:
                 print(f"Skipping feed {feed_id} because it encountered an error: {e}")
-                _record(feed_id, last_fetch_succeeded=False)
+                skipped_feeds.append((feed_id, f"{type(e).__name__}: {e}"))
                 continue
+
 
             feed_name = feed_object.get_agency_name()
             print(f"FEED NAME: {feed_name}")
@@ -330,7 +342,8 @@ class GTFSDataObject(SpatialDataObject):
         gdf_stop_locations["transfer"] = network.transfer_status
         gdf_stop_locations["mode"] = network.mode_by_stop
         gdf_stop_locations["mode_classification"] = network.mode_classification_by_stop
-
+        
+        skipped_feeds: list[tuple[str, str]] = []
         if feed_records:
             df_updates = pd.DataFrame.from_dict(feed_records, orient="index")
             df_feeds_metadata = pd.concat([
@@ -340,6 +353,10 @@ class GTFSDataObject(SpatialDataObject):
         df_feeds_metadata["last_fetched"] = pd.to_datetime(
             df_feeds_metadata["last_fetched"], errors="coerce"
         ).astype("datetime64[ns]")
+        if skipped_feeds:
+            print(f"WARN: {len(skipped_feeds)} feed(s) skipped, their stops are absent:")
+            for feed_id, reason in skipped_feeds:
+                print(f"  - {feed_id}: {reason}")
 
         self.df_feeds_metadata = df_feeds_metadata
         self._gdf = gdf_stop_locations

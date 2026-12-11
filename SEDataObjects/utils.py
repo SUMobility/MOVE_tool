@@ -36,11 +36,9 @@ def transform_shapely_geometry(
     to_crs: (str | int),
     geom: (shapely.Geometry)
 ):
-    transformer = Transformer.from_crs(from_crs, to_crs, always_xy=True)
-    return shapely.ops.transform(
-        transformer.transform,
-        geom
-    )
+    if from_crs == to_crs:
+        return geom
+    return gpd.GeoSeries([geom], crs=from_crs).to_crs(to_crs).iloc[0]
 
 def safe_is_na(value: object) -> bool:
      return value is None or (type(value) == float and np.isnan(value))
