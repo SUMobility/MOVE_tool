@@ -231,16 +231,16 @@ class OSMBikeParkingDataObject(SpatialDataObject):
         merged = merged.loc[merged.intersects(load_area_geom)]
         return merged if not merged.empty else None
 
-    @staticmethod
     def _query_bbox(self, bbox) -> gpd.GeoDataFrame | None:
         """Return features for one bounding box, or None when the box is empty."""
         last_error = None
         for attempt in range(2):
             try:
-                return ox.features_from_bbox(bbox, self.tags)
+                return ox.features_from_bbox(bbox=bbox, tags=self.tags)
             except Exception as exc:
                 last_error = exc
-                # An empty tile raises rather than returning an empty frame.
+                # Overpass returning no elements raises rather than yielding an
+                # empty frame, so an empty tile is not an error.
                 if type(exc).__name__ == "InsufficientResponseError":
                     return None
                 if "no data elements" in str(exc).lower():
