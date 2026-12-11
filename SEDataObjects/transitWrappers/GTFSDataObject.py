@@ -13,6 +13,7 @@ import datetime as dt
 import pandas as pd
 import geopandas as gpd
 import pathlib
+import warnings
 
 from SEDataObjects.transitWrappers.constants import CONFIG_CLUSTERING_ENABLED, MODE_COLOR_MAP, NO_MODE, Mode, ModeClassification
 from SEDataObjects.transitWrappers import TransitNetwork
