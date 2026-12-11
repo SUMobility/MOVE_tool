@@ -207,6 +207,21 @@ class GTFSDataObject(SpatialDataObject):
             df_override_feeds = pd.DataFrame(index=[])
 
         network = TransitNetwork(config=self.network_config, local_crs=self.local_crs)
+        skipped_feeds: list[tuple[str, str]] = []
+        if feed_records:
+            df_updates = pd.DataFrame.from_dict(feed_records, orient="index")
+            df_feeds_metadata = pd.concat([
+                df_feeds_metadata[~df_feeds_metadata.index.isin(df_updates.index)],
+                df_updates,
+            ])
+        df_feeds_metadata["last_fetched"] = pd.to_datetime(
+            df_feeds_metadata["last_fetched"], errors="coerce"
+        ).astype("datetime64[ns]")
+        if skipped_feeds:
+            print(f"WARN: {len(skipped_feeds)} feed(s) skipped, their stops are absent:")
+            for feed_id, reason in skipped_feeds:
+                print(f"  - {feed_id}: {reason}")
+                
         for feed_metadata in transitland_feeds:
             feed_id = feed_metadata["onestop_id"]
             print(f"INFO: Processing {feed_id}")
@@ -274,6 +289,7 @@ class GTFSDataObject(SpatialDataObject):
             feed_attribution_text = get_str_or_na(feed_metadata["license"]["attribution_text"])
             feed_attribution_instructions = get_str_or_na(feed_metadata["license"]["attribution_instructions"])
             feed_must_attribute = yes_no_to_bool(feed_metadata["license"]["use_without_attribution"])
+
 
             # Load the feed object
             print(f"Loading {feed_id}")
@@ -344,20 +360,6 @@ class GTFSDataObject(SpatialDataObject):
         gdf_stop_locations["mode"] = network.mode_by_stop
         gdf_stop_locations["mode_classification"] = network.mode_classification_by_stop
         
-        skipped_feeds: list[tuple[str, str]] = []
-        if feed_records:
-            df_updates = pd.DataFrame.from_dict(feed_records, orient="index")
-            df_feeds_metadata = pd.concat([
-                df_feeds_metadata[~df_feeds_metadata.index.isin(df_updates.index)],
-                df_updates,
-            ])
-        df_feeds_metadata["last_fetched"] = pd.to_datetime(
-            df_feeds_metadata["last_fetched"], errors="coerce"
-        ).astype("datetime64[ns]")
-        if skipped_feeds:
-            print(f"WARN: {len(skipped_feeds)} feed(s) skipped, their stops are absent:")
-            for feed_id, reason in skipped_feeds:
-                print(f"  - {feed_id}: {reason}")
 
         self.df_feeds_metadata = df_feeds_metadata
         self._gdf = gdf_stop_locations
