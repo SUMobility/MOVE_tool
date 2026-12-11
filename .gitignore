@@ -16,4 +16,4 @@ output/*
 # ignore generated html files anywhere they might be
     *.html
 # ignore jupyter checkpoints
-*-checkpoint.py
+*-checkpoint.*
