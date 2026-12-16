@@ -1,8 +1,9 @@
 env
 __pycache__
-rawData/secrets/*
 rawData/*
 !rawData/.gitkeep
+rawData/secrets/*
+!rawData/secrets/.gitkeep
 cache/gtfs_cache/*
 cache/osmnx_cache/*
 cache/tiger_cache/*
