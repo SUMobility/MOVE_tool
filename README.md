@@ -31,6 +31,7 @@ Mac/*nix:
 python -m venv env
 source env/bin/activate
 pip install -r requirements.txt
+python -m playwright install firefox
 ```
 
 Windows:
@@ -38,6 +39,7 @@ Windows:
 python -m venv env
 ./env/Scripts/activate
 pip install -r requirements.txt
+python -m playwright install firefox
 ```
 
 Then, open `MOVE.ipynb`, either using an editor like VS Code or DataSpell, or by typing `jupyter notebook` on a command line in the virtual environment. A Jupyter Notebook will open in your web browser, where you can interact with the local files; just select `MOVE.ipynb` from the file list in your browser. Fill out the values in the `CONFIG` dictionary in the second cell with the names of your files and api keys as necessary. Instructions are present for each entry in the notebook. You may not need to change all entries. Finally, run all cells of the notebook to obtain all data (which might take a while), and view the maps. You can view definitions, schemas, and configuration files by referring to readmes in `./SEDataObjects` and `./SEDataObjects/transitWrappers`.
