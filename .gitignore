@@ -1,20 +1,38 @@
-env
-__pycache__
+# environments
+/env/
+*.egg-info/
+
+# python bytecode
+__pycache__/
+*.py[cod]
+
+# OS/editor noise
+.DS_store
+.idea/*
+*.iml
+
+# raw data and secrets are local only
 /rawData/*
 !/rawData/.gitkeep
+!/rawData/secrets/
 /rawData/secrets/*
 !/rawData/secrets/.gitkeep
+
+# caches
 /cache/gtfs_cache/*
 /cache/osmnx_cache/*
 /cache/tiger_cache/*
 !/cache/gtfs_cache/.gitkeep
 !/cache/osmnx_cache/.gitkeep
 !/cache/tiger_cache/.gitkeep
-.DS_store
-.idea/*
-*.iml
-output/*
-# ignore generated html files anywhere they might be
-    *.html
+
+# generated output
+/output/*
+!/output/.gitkeep
+
+# generated html files anywhere
+*.html
+
 # ignore jupyter checkpoints
 *-checkpoint.*
+.ipynb_checkpoints/
