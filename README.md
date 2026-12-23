@@ -10,7 +10,9 @@ First, add files to the `./rawData` folder as follows:
 - USDOT Fatality Analysis Reporting System (FARS) - Accidents
   - Download the desired years of data from the linked site [here](https://geodata.bts.gov/datasets/usdot::fatality-analysis-reporting-system-fars-2024-accidents/about). For different years, change the year in the URL. 
 - Highway Performance Monitoring System
-  - Download the geodatabase file [here](https://geodata.bts.gov/datasets/5e6a977c2d7c4ec1bdc82e684d3384f2/about). 
+  - Download the geodatabase file [here](https://geodata.bts.gov/datasets/5e6a977c2d7c4ec1bdc82e684d3384f2/about).
+- Load Area
+  - Obtain a spatial data file containing a single Polygon or Multipolygon corresponding to the area you wish to load, and place it in the `./rawData` folder. The file must have EPSG:4326 as the CRS.
 
 You'll also need some API credentials:
 - National Laboratory of the Rockies Alternative Fuels Data Center (NLR AFDC)
@@ -21,8 +23,6 @@ You'll also need some API credentials:
   - Obtain a free Census API Key from [their website](https://api.census.gov/data/key_signup.html). Save this key in a file in `./rawData/secrets`.
 - Carto API
   - Obtain a free Carto API key from [their website](https://carto.com/basemaps/apikey/). Save this key in a file in `./rawData/secrets`.
-- Load Area
-  - Obtain a spatial data file containing a single Polygon or Multipolygon corresponding to the area you wish to load, and place it in the `./rawData` folder. The file must have EPSG:4326 as the CRS.
 
 Next, setup your Python environment. This project was developed with Python 3.13, so using that version is recommended, on some systems this can be done by replacing `python` with `python3.13`. From the command line, create and use a virtual environment as follows:
 
